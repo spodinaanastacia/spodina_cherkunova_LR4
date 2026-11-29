@@ -1,0 +1,27 @@
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: 'api_gateway'
+    static_configs:
+      - targets: ['api_gateway:8010']
+
+  - job_name: 'auth_service'
+    static_configs:
+      - targets: ['auth:8000']
+
+  - job_name: 'catalog_service'
+    static_configs:
+      - targets: ['catalog-1:8001', 'catalog-2:8002']
+
+  - job_name: 'order_service'
+    static_configs:
+      - targets: ['order_service:8005']
+
+  - job_name: 'payment_service'
+    static_configs:
+      - targets: ['payment_service:8007']
+
+  - job_name: 'notification_service'
+    static_configs:
+      - targets: ['notification_service:8004']

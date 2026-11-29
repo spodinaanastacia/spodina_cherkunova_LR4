@@ -1,4 +1,11 @@
-fastapi>=0.100.0
-uvicorn>=0.22.0
-httpx>=0.24.1
-pydantic>=2.0
+fastapi
+uvicorn
+pydantic
+httpx
+prometheus-client
+opentelemetry-api
+opentelemetry-sdk
+opentelemetry-exporter-otlp-proto-http
+opentelemetry-instrumentation-fastapi
+opentelemetry-instrumentation-httpx
+

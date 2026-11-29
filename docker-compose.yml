@@ -1,5 +1,9 @@
 version: '3.8'
 
+networks:
+  app-network:
+    driver: bridge
+
 services:
   # 1. Сервис Discovery (Consul)
   consul:
@@ -8,19 +12,28 @@ services:
     ports:
       - "8500:8500"
     command: "agent -dev -client=0.0.0.0"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "consul", "members"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # 2. Брокер сообщений (RabbitMQ из прошлых лаб)
+  # 2. Брокер сообщений RabbitMQ
   rabbitmq:
     image: rabbitmq:3-management
     container_name: rabbitmq_br
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "5673:5672"
+      - "15673:15672"
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest
+    networks:
+      - app-network
 
-  # --- НОВОЕ: Брокер сообщений Apache Kafka (ЛР6) ---
+  # 3. Брокер сообщений Apache Kafka
   kafka:
     image: confluentinc/cp-kafka:7.4.0
     container_name: kafka
@@ -41,60 +54,149 @@ services:
       KAFKA_CONTROLLER_LISTENER_NAMES: 'CONTROLLER'
       KAFKA_LOG_DIRS: '/tmp/kraft-combined-logs'
       CLUSTER_ID: 'MkU3OEVBNTcwNTJENDM2Qk'
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD-SHELL", "kafka-topics --bootstrap-server localhost:29092 --list || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
 
-  # --- НОВОЕ: Панель управления Kafka UI (ЛР6) ---
+  # 4. Панель управления Kafka UI
   kafka-ui:
     image: provectuslabs/kafka-ui:latest
     container_name: kafka-ui
     ports:
-      - "8085:8080" # Будет доступна на http://localhost:8085
+      - "8085:8080"
     environment:
       KAFKA_CLUSTERS_0_NAME: local
       KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
       DYNAMIC_CONFIG_ENABLED: 'true'
     depends_on:
-      - kafka
+      kafka:
+        condition: service_healthy
+    networks:
+      - app-network
 
-  # 3. Сервис авторизации
+  # 5. Сервис авторизации (Auth)
   auth:
     build: ./auth_service
-    dns: 8.8.8.8
     container_name: auth
+    ports:
+      - "8000:8000"
     environment:
       - PORT=8000
       - INSTANCE_NAME=auth-service
       - CONSUL_URL=http://consul:8500/v1/agent/service
+      - JWT_SECRET=${JWT_SECRET}
+    volumes:
+      - ./auth_service:/app
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # 4. Первый экземпляр каталога
+  # 6. Первый экземпляр каталога (Catalog-1)
   catalog-1:
     build: ./catalog_service
-    dns: 8.8.8.8
     container_name: catalog-1
+    ports:
+      - "8001:8001"
     environment:
       - PORT=8001
       - INSTANCE_NAME=catalog-1
       - CONSUL_URL=http://consul:8500/v1/agent/service
+    volumes:
+      - ./catalog_service:/app
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # 5. Второй экземпляр каталога
+  # 7. Второй экземпляр каталога (Catalog-2 для отказоустойчивости)
   catalog-2:
     build: ./catalog_service
-    dns: 8.8.8.8
     container_name: catalog-2
+    ports:
+      - "8002:8002"
     environment:
       - PORT=8002
       - INSTANCE_NAME=catalog-2
       - CONSUL_URL=http://consul:8500/v1/agent/service
+    volumes:
+      - ./catalog_service:/app
     depends_on:
-      - consul
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # --- НОВОЕ: Сервис Заказов (Write Side — CQRS + Event Store) ---
+  # 8. Сервис оплаты (Payment)
+  payment_service:
+    build: ./payment_service
+    container_name: payment_service
+    ports:
+      - "8007:8007"
+    environment:
+      - PORT=8007
+      - INSTANCE_NAME=payment-service
+      - CONSUL_URL=http://consul:8500/v1/agent/service
+    volumes:
+      - ./payment_service:/app
+    depends_on:
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8007/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 9. Сервис уведомлений (Notification)
+  notification_service:
+    build: ./notification_service
+    container_name: notification_service
+    ports:
+      - "8004:8004"
+    environment:
+      - PORT=8004
+      - INSTANCE_NAME=notification-service
+      - CONSUL_URL=http://consul:8500/v1/agent/service
+    volumes:
+      - ./notification_service:/app
+    depends_on:
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8004/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 10. Сервис Заказов (Order)
   order_service:
     build: ./order_service
-    dns: 8.8.8.8
     container_name: order_service
     ports:
       - "8005:8005"
@@ -103,16 +205,28 @@ services:
       - INSTANCE_NAME=order-service
       - CONSUL_URL=http://consul:8500/v1/agent/service
       - KAFKA_BOOTSTRAP_SERVERS=kafka:29092
+      - PAYMENT_SERVICE_URL=http://payment_service:8007
+      - NOTIFICATION_SERVICE_URL=http://notification_service:8004
     volumes:
       - ./order_service:/app
     depends_on:
-      - consul
-      - kafka
+      kafka:
+        condition: service_healthy
+      payment_service:
+        condition: service_healthy
+      notification_service:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8005/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # --- НОВОЕ: Сервис Аналитики и Read-модели (Read Side) ---
+  # 11. Сервис Аналитики и Read-модели (Analytics)
   analytics_service:
     build: ./analytics_service
-    dns: 8.8.8.8
     container_name: analytics_service
     ports:
       - "8006:8006"
@@ -124,13 +238,53 @@ services:
     volumes:
       - ./analytics_service:/app
     depends_on:
-      - consul
-      - kafka
+      kafka:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8006/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
-  # 6. API Шлюз
+  # 12. Единый API Gateway (с балансировкой Catalog-1 / Catalog-2)
+  api_gateway:
+    build: ./api_gateway
+    container_name: api_gateway
+    ports:
+      - "8010:8010"
+    environment:
+      - PORT=8010
+      - JWT_SECRET=${JWT_SECRET}
+      - AUTH_SERVICE_URL=http://auth:8000
+      - CATALOG_SERVICE_URLS=http://catalog-1:8001,http://catalog-2:8002
+      - ORDER_SERVICE_URL=http://order_service:8005
+      - ANALYTICS_SERVICE_URL=http://analytics_service:8006
+    volumes:
+      - ./api_gateway:/app
+    depends_on:
+      auth:
+        condition: service_healthy
+      catalog-1:
+        condition: service_healthy
+      catalog-2:
+        condition: service_healthy
+      order_service:
+        condition: service_healthy
+      analytics_service:
+        condition: service_healthy
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8010/metrics')"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  # 13. GraphQL Шлюз
   graphql_gateway:
     build: ./graphql_gateway
-    dns: 8.8.8.8
     container_name: graphql_gateway
     ports:
       - "8003:8003"
@@ -142,42 +296,12 @@ services:
       - ./graphql_gateway:/app
       - ./payment.proto:/app/payment.proto
     depends_on:
-      - consul
-      - payment_service
+      consul:
+        condition: service_healthy
+    networks:
+      - app-network
 
-  # 7. Сервис оплаты
-  payment_service:
-    build: ./payment_service
-    dns: 8.8.8.8
-    container_name: payment_service
-    ports:
-      - "50051:50051"
-    environment:
-      - PORT=50051
-      - INSTANCE_NAME=payment-service
-      - CONSUL_URL=http://consul:8500/v1/agent/service
-    volumes:
-      - ./payment_service:/app
-      - ./payment.proto:/app/payment.proto
-    depends_on:
-      - consul
-
-  # 8. Сервис уведомлений
-  notification_service:
-    build: ./notification_service
-    dns: 8.8.8.8
-    container_name: notification_service
-    environment:
-      - PORT=8004
-      - INSTANCE_NAME=notification-service
-      - CONSUL_URL=http://consul:8500/v1/agent/service
-    volumes:
-      - ./notification_service:/app
-    depends_on:
-      - consul
-      - rabbitmq
-
-  # 9. Балансировщик Nginx
+  # 14. Балансировщик Nginx
   nginx:
     image: nginx:alpine
     container_name: nginx
@@ -186,9 +310,63 @@ services:
     ports:
       - "8080:80"
     depends_on:
-      - auth
-      - catalog-1
-      - catalog-2
-      - graphql_gateway
-      - order_service
-      - analytics_service
+      api_gateway:
+        condition: service_healthy
+    networks:
+      - app-network
+
+  # 15. Стек Observability (Loki, Promtail, Jaeger, Prometheus, Grafana)
+  loki:
+    image: grafana/loki:2.9.0
+    container_name: loki
+    ports:
+      - "3100:3100"
+    command: -config.file=/etc/loki/local-config.yaml
+    networks:
+      - app-network
+
+  promtail:
+    image: grafana/promtail:2.9.0
+    container_name: promtail
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./promtail-config.yml:/etc/promtail/config.yml
+    command: -config.file=/etc/promtail/config.yml
+    depends_on:
+      - loki
+    networks:
+      - app-network
+
+  jaeger:
+    image: jaegertracing/all-in-one:1.50
+    container_name: jaeger
+    ports:
+      - "16686:16686"
+      - "4318:4318"
+    networks:
+      - app-network
+
+  prometheus:
+    image: prom/prometheus:v2.47.0
+    container_name: prometheus
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml
+    networks:
+      - app-network
+
+  grafana:
+    image: grafana/grafana:10.1.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_ADMIN_PASSWORD}
+    depends_on:
+      - prometheus
+      - loki
+      - jaeger
+    networks:
+      - app-network

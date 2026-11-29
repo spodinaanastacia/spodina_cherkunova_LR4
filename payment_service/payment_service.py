@@ -1,37 +1,84 @@
-import asyncio, json, random, uuid, aio_pika
+import os
+import time
+import uuid
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from observability import setup_observability
 
-async def payment_worker():
-    connection = await aio_pika.connect_robust("amqp://guest:guest@localhost/")
-    channel = await connection.channel()
-    exchange = await channel.declare_exchange("saga_exchange", aio_pika.ExchangeType.TOPIC, durable=True)
-    queue = await channel.declare_queue("payment_processing_queue", durable=True)
-    await queue.bind(exchange, routing_key="order.events.created")
+app = FastAPI(title="Payment Service (Observability)")
+logger, tracer = setup_observability(app, "payment_service")
 
-    print("[Payment Service] Запущен и ожидает транзакции...")
-    async with queue.iterator() as queue_iter:
-        async for message in queue_iter:
-            async with message.process():
-                order_data = json.loads(message.body.decode())
-                order_id = order_data["id"]
-                total_amount = order_data.get("totalAmount", 0)
-                print(f"[Payment Service] Получен заказ {order_id} на сумму {total_amount}")
 
-                if total_amount < 0: # ДЕТЕРМИНИРОВАННЫЙ СБОЙ
-                    reply_data = {"orderId": order_id, "reason": "Отрицательная сумма заказа недопустима"}
-                    routing_key = "payment.events.failed"
-                else:
-                    if random.random() < 0.7:
-                        reply_data = {"orderId": order_id, "transactionId": str(uuid.uuid4())}
-                        routing_key = "payment.events.completed"
-                    else:
-                        reply_data = {"orderId": order_id, "reason": "Недостаточно средств на счете"}
-                        routing_key = "payment.events.failed"
+class PaymentRequest(BaseModel):
+    orderId: str
+    amount: float
 
-                await exchange.publish(
-                    aio_pika.Message(body=json.dumps(reply_data).encode(), content_type="application/json"),
-                    routing_key=routing_key
-                )
+
+@app.post("/pay")
+def process_payment(data: PaymentRequest):
+    # Явный span для обработки оплаты (требование ЛР8)
+    with tracer.start_as_current_span("process_payment") as span:
+        span.set_attribute("order.id", data.orderId)
+        span.set_attribute("payment.amount", data.amount)
+
+        # Имитация задержки шлюза оплаты (чтобы в Jaeger было видно, на какой span ушло больше времени)
+        time.sleep(0.15)
+
+        if data.amount > 100000:
+            logger.error(f"Отклонена оплата для заказа {data.orderId}: превышен лимит ({data.amount})")
+            raise HTTPException(status_code=400, detail="Превышен лимит разовой транзакции")
+
+        transaction_id = str(uuid.uuid4())
+        logger.info(f"Оплата заказа {data.orderId} на сумму {data.amount} успешно проведена (tx={transaction_id})")
+        return {
+            "status": "COMPLETED",
+            "orderId": data.orderId,
+            "transactionId": transaction_id
+        }
+
+
 if __name__ == "__main__":
-    asyncio.run(payment_worker())
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", 8007)))
+import os
+import time
+import uuid
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+from observability import setup_observability
+
+app = FastAPI(title="Payment Service (Observability)")
+logger, tracer = setup_observability(app, "payment_service")
 
 
+class PaymentRequest(BaseModel):
+    orderId: str
+    amount: float
+
+
+@app.post("/pay")
+def process_payment(data: PaymentRequest):
+    # Явный span для обработки оплаты (требование ЛР8)
+    with tracer.start_as_current_span("process_payment") as span:
+        span.set_attribute("order.id", data.orderId)
+        span.set_attribute("payment.amount", data.amount)
+
+        # Имитация задержки шлюза оплаты (чтобы в Jaeger было видно, на какой span ушло больше времени)
+        time.sleep(0.15)
+
+        if data.amount > 100000:
+            logger.error(f"Отклонена оплата для заказа {data.orderId}: превышен лимит ({data.amount})")
+            raise HTTPException(status_code=400, detail="Превышен лимит разовой транзакции")
+
+        transaction_id = str(uuid.uuid4())
+        logger.info(f"Оплата заказа {data.orderId} на сумму {data.amount} успешно проведена (tx={transaction_id})")
+        return {
+            "status": "COMPLETED",
+            "orderId": data.orderId,
+            "transactionId": transaction_id
+        }
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=int(os.getenv("PORT", 8007)))
